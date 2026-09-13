@@ -1,0 +1,3 @@
+# Runtime dependency (see pyproject.toml):
+#   PySide6 >= 6.6   (already provided in .venv)
+# External tools used via subprocess: yt-dlp (yt-dlp.exe) and ffmpeg.

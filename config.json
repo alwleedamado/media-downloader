@@ -1,0 +1,75 @@
+{
+  "quality": "720p",
+  "audio_only": false,
+  "audio_format": "m4a",
+  "extra_args": [],
+  "ytdlp_path": "",
+  "default_directory": "C:\\Users\\Amado\\Documents\\waleed\\Tutorials",
+  "cookies_file": "C:\\Users\\Amado\\Downloads\\cookies.txt",
+  "cookies_from_browser": "",
+  "write_subs": true,
+  "sub_langs": "en.*,en-orig",
+  "embed_metadata": true,
+  "embed_thumbnail": false,
+  "limit_rate": "",
+  "concurrent_fragments": 4,
+  "max_concurrent_downloads": 3,
+  "extra_ytdlp_args": [],
+  "extra_ffmpeg_args": [],
+  "theme": "dark",
+  "window": "1536x801",
+  "table_columns": {
+    "__order__": [
+      "name",
+      "status",
+      "progress",
+      "size",
+      "speed",
+      "eta",
+      "format",
+      "items",
+      "added",
+      "destination"
+    ],
+    "name": {
+      "width": 300,
+      "visible": true
+    },
+    "status": {
+      "width": 110,
+      "visible": true
+    },
+    "progress": {
+      "width": 130,
+      "visible": true
+    },
+    "size": {
+      "width": 90,
+      "visible": true
+    },
+    "speed": {
+      "width": 95,
+      "visible": true
+    },
+    "eta": {
+      "width": 80,
+      "visible": true
+    },
+    "format": {
+      "width": 140,
+      "visible": true
+    },
+    "items": {
+      "width": 70,
+      "visible": true
+    },
+    "added": {
+      "width": 120,
+      "visible": true
+    },
+    "destination": {
+      "width": 260,
+      "visible": true
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "sample-audio",
+  "title": "Example Song",
+  "duration": 210.0,
+  "extractor_key": "Bandcamp",
+  "webpage_url": "https://bandcamp.com/example",
+  "formats": [
+    {"format_id": "lo-aac", "ext": "m4a", "acodec": "mp4a.40.2", "abr": 64.0},
+    {"format_id": "hi-aac", "ext": "m4a", "acodec": "mp4a.40.2", "abr": 128.0, "filesize": 3360000},
+    {"format_id": "opus-hi", "ext": "webm", "acodec": "opus", "abr": 145.0, "filesize_approx": 3800000}
+  ]
+}

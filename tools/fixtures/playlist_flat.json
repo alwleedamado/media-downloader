@@ -1,0 +1,21 @@
+{
+  "id": "sample-playlist",
+  "title": "Example Playlist",
+  "extractor_key": "Youtube",
+  "webpage_url": "https://www.youtube.com/playlist?list=EXAMPLE",
+  "_type": "playlist",
+  "entries": [
+    {
+      "ie_key": "Youtube",
+      "id": "firstitem",
+      "title": "First Item",
+      "url": "https://www.youtube.com/watch?v=firstitem"
+    },
+    {
+      "ie_key": "Youtube",
+      "id": "seconditem",
+      "title": "Second Item",
+      "url": "https://www.youtube.com/watch?v=seconditem"
+    }
+  ]
+}
