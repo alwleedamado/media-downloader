@@ -1,6 +1,7 @@
 """Main window: queue-first download console."""
 
 import os
+import shutil
 import threading
 from collections import deque
 
@@ -13,8 +14,10 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -29,11 +32,18 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from . import theme as C
-from ..constants import APP_NAME, DONE, DOWNLOADING, ERROR, PAUSED, PENDING
+from ..constants import APP_NAME, DONE, DOWNLOADING, ERROR, LOW_SPACE_BYTES, PAUSED, PENDING
 from ..core import db
-from ..core.downloader import build_cmd, kill_tree, run_stream
+from ..core.downloader import (
+    SUCCESS_RC,
+    build_cmd,
+    cleanup_empty_thumbnails,
+    kill_tree,
+    run_download,
+)
+from ..core.organize import detect_output_items, move_completed, move_items, path_from_line
 from ..core.downloader import output_template_path
-from ..core.ytdlp import fetch_meta
+from ..core.ytdlp import failure_hint, fetch_meta
 from .delegates.progress_delegate import ProgressDelegate
 from .delegates.status_delegate import StatusDelegate
 from .dialogs.confirm_dialog import ConfirmDialog
@@ -65,7 +75,12 @@ class JobSignals(QObject):
     progress = Signal(int, dict)
     destination = Signal(int, str)
     output = Signal(int, str)
+    moved = Signal(int, str)
     finished = Signal(int, str, str)
+
+
+class MoveSignals(QObject):
+    done = Signal(int, str, str)
 
 
 class FilterProxyModel(QSortFilterProxyModel):
@@ -104,6 +119,7 @@ class MainWindow(QMainWindow):
         self.ytdlp = ytdlp
         self.conn = conn
         self.jobs = {}
+        self.moves = {}
         self.output_buffers = {}
         self.format_cache = {}
         self.output_dialogs = {}
@@ -497,16 +513,20 @@ class MainWindow(QMainWindow):
             return
         label = (entries[0].display_title if len(entries) == 1
                  else f"{len(entries)} entries")
-        dialog = ConfirmDialog(
-            self, "Remove",
-            f"Remove \u201c{label}\u201d from the list?\nDownloaded files stay on disk.")
+        message = (f"Remove \u201c{label}\u201d from the list?\n"
+                   "Downloaded files stay on disk.\n"
+                   "This entry's completed-media history is also cleared "
+                   "so it can be downloaded again.")
+        dialog = ConfirmDialog(self, "Remove", message)
         if not dialog.exec():
             return
         for entry in entries:
+            db.purge_media_records(self.conn, entry.id)
             db.delete_entry(self.conn, entry.id)
             self.format_cache.pop(entry.url, None)
             self.output_buffers.pop(entry.id, None)
         self.reload_entries()
+        self._flash("Removed from the download list")
 
     def open_destination(self):
         entries = self._selected_entries()
@@ -519,6 +539,89 @@ class MainWindow(QMainWindow):
                         f"The folder does not exist:\n{directory}").exec()
             return
         os.startfile(directory)
+
+    def move_downloaded(self):
+        entries = self._selected_entries()
+        if len(entries) != 1:
+            self._flash("Select exactly one row to move its files")
+            return
+        entry = entries[0]
+        if entry.id in self.jobs:
+            self._flash("Pause the running download first")
+            return
+        if entry.id in self.moves:
+            self._flash("That row is already being moved")
+            return
+        subdir = self.config.get("completed_subdir")
+        candidates = detect_output_items(entry.directory, entry.title, subdir)
+        if not candidates:
+            ErrorDialog(
+                self, "Nothing to move",
+                f"No files or folders were found under:\n{entry.directory}"
+            ).exec()
+            return
+        if len(candidates) == 1:
+            source = candidates[0]
+        else:
+            names = [item.name for item in candidates]
+            name, accepted = QInputDialog.getItem(
+                self, "Move downloaded files",
+                "Choose what to move:", names, 0, False)
+            if not accepted or not name:
+                return
+            source = next(item for item in candidates if item.name == name)
+
+        default = (str(self.config.get("last_move_destination") or "")
+                   or (r"D:\Completed" if os.path.isdir(r"D:\Completed")
+                       else os.path.dirname(entry.directory.rstrip("\\/"))))
+        destination = QFileDialog.getExistingDirectory(
+            self, "Move to folder", default)
+        if not destination:
+            return
+        destination = os.path.normpath(destination)
+        source_path = os.path.normpath(str(source))
+        if (destination == source_path
+                or destination.lower().startswith(source_path.lower() + os.sep)):
+            ErrorDialog(self, "Invalid destination",
+                        "Pick a folder outside the one being moved.").exec()
+            return
+        target = os.path.join(destination, source.name)
+        if os.path.exists(target):
+            ErrorDialog(
+                self, "Destination exists",
+                f"{target}\nalready exists. Choose another folder.").exec()
+            return
+        dialog = ConfirmDialog(
+            self, "Move downloaded files",
+            f"Move\n{source_path}\n\nto\n{target}\n\nThe entry is then pointed "
+            "at the new folder and keeps skipping what it already downloaded.")
+        if not dialog.exec():
+            return
+
+        signals = MoveSignals(self)
+        signals.done.connect(self._on_move_done)
+        self.moves[entry.id] = signals
+        self._flash(f"Moving \u201c{source.name}\u201d\u2026")
+
+        def work():
+            try:
+                move_items([source], destination)
+                signals.done.emit(entry.id, destination, "")
+            except Exception as exc:  # noqa: BLE001 - reported to the user
+                signals.done.emit(entry.id, "", f"{type(exc).__name__}: {exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_move_done(self, entry_id, destination, error):
+        self.moves.pop(entry_id, None)
+        if error:
+            ErrorDialog(self, "Move failed", error).exec()
+            self._flash("Move failed")
+            return
+        db.update_entry(self.conn, entry_id, directory=destination)
+        self.config.set("last_move_destination", destination)
+        self.reload_entries()
+        self._flash(f"Moved to {destination}")
 
     def copy_url(self):
         entries = self._selected_entries()
@@ -639,6 +742,7 @@ class MainWindow(QMainWindow):
             signals.progress.connect(self._on_progress)
             signals.destination.connect(self._on_destination)
             signals.output.connect(self._on_output)
+            signals.moved.connect(self._on_moved)
             signals.finished.connect(self._on_finished)
             thread = threading.Thread(target=self._job_main,
                                       args=(fresh, signals, job),
@@ -650,29 +754,81 @@ class MainWindow(QMainWindow):
             self._update_actions()
 
     def _job_main(self, entry, signals, job):
-        command = build_cmd(self.config, self.ytdlp, entry)
+        destinations = []
+        try:
+            try:
+                free = shutil.disk_usage(entry.directory).free
+                if free < LOW_SPACE_BYTES:
+                    signals.output.emit(
+                        entry.id,
+                        f"WARNING: only {free // (1024 * 1024)} MB free on "
+                        "the destination drive \u2014 yt-dlp may fail")
+            except OSError:
+                pass
+            if self.config.get("embed_thumbnail"):
+                cleanup_empty_thumbnails(entry.directory)
 
-        def on_event(kind, payload):
-            if kind == "item":
-                signals.progress.emit(entry.id, {"item": payload[0],
-                                                 "total": payload[1]})
-            elif kind == "progress":
-                signals.progress.emit(entry.id, dict(payload))
-            elif kind == "dest":
-                signals.destination.emit(entry.id, payload)
-                signals.output.emit(entry.id, payload)
-            else:
-                signals.output.emit(entry.id, payload)
+            def match_filter(info):
+                media_id = str(info.get("id") or "").strip()
+                extractor = str(info.get("extractor_key")
+                                or info.get("extractor") or "generic")
+                if media_id and db.media_is_downloaded(
+                        self.conn, entry.id, extractor, media_id):
+                    return "Already recorded in Media Downloader"
+                return None
 
-        returncode, last_error = run_stream(command, on_event, job["holder"])
+            def on_event(kind, payload):
+                if kind == "item":
+                    signals.progress.emit(entry.id, {"item": payload[0],
+                                                     "total": payload[1]})
+                elif kind == "progress":
+                    signals.progress.emit(entry.id, dict(payload))
+                elif kind == "dest":
+                    destinations.append(payload)
+                    signals.destination.emit(entry.id, payload)
+                    signals.output.emit(entry.id, payload)
+                elif kind == "already":
+                    path = path_from_line(payload)
+                    if path:
+                        destinations.append(path)
+                    signals.output.emit(entry.id, payload)
+                else:
+                    signals.output.emit(entry.id, payload)
+
+            returncode, last_error, ignorable_only = run_download(
+                self.config, entry, on_event, job["holder"],
+                downloaded_record=lambda entry_id, extractor, media_id:
+                    db.mark_media_downloaded(
+                        self.conn, entry_id, extractor, media_id),
+                match_filter=match_filter)
+        except Exception as exc:
+            signals.output.emit(entry.id, str(exc))
+            returncode, last_error, ignorable_only = 1, str(exc), False
         stopped = bool(job.get("stop"))
-        if returncode in (0, 101):
-            status, error = DONE, ""
-        elif stopped:
+        if stopped:
             status, error = PAUSED, ""
+        elif returncode in SUCCESS_RC or (returncode == 1 and ignorable_only):
+            status, error = DONE, ""
+            if self.config.get("move_completed"):
+                try:
+                    new_dir = move_completed(
+                        entry.directory, destinations,
+                        self.config.get("completed_subdir"))
+                except Exception as exc:  # never fail a finished job on this
+                    new_dir = None
+                    signals.output.emit(
+                        entry.id, f"WARNING: could not move to "
+                                  f"{self.config.get('completed_subdir')}: {exc}")
+                if new_dir is not None:
+                    signals.moved.emit(entry.id, str(new_dir))
+                    signals.output.emit(entry.id, f"Moved to {new_dir}")
         else:
             status = ERROR
             error = last_error or f"yt-dlp exited with code {returncode}"
+            hint = failure_hint(error)
+            if hint:
+                job["failure_hint"] = hint
+                signals.output.emit(entry.id, hint)
             signals.output.emit(entry.id, error)
         signals.finished.emit(entry.id, status, error)
 
@@ -693,9 +849,13 @@ class MainWindow(QMainWindow):
         if dialog is not None and dialog.isVisible():
             dialog.append_line(text)
 
+    def _on_moved(self, entry_id, directory):
+        db.update_entry(self.conn, entry_id, directory=directory)
+
     def _on_finished(self, entry_id, status, error):
         if self._closing:
             return
+        job = self.jobs.get(entry_id) or {}
         db.set_status(self.conn, entry_id, status,
                       error if status == ERROR else None)
         self.jobs.pop(entry_id, None)
@@ -703,7 +863,8 @@ class MainWindow(QMainWindow):
         self.active_panel.finish_job(entry_id)
         self.reload_entries()
         if status == ERROR:
-            self._flash("A download failed \u2014 click its row for details")
+            self._flash(job.get("failure_hint")
+                        or "A download failed \u2014 click its row for details")
 
     # ---------- menus / UI state ----------
 
@@ -725,6 +886,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Refresh formats", self.refresh_formats)
         menu.addSeparator()
         menu.addAction("Open destination", self.open_destination)
+        menu.addAction("Move downloaded files\u2026", self.move_downloaded)
         menu.addAction("Copy URL", self.copy_url)
         menu.addAction("Copy output path", self.copy_output_path)
         menu.addSeparator()

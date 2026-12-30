@@ -114,4 +114,4 @@ def led_pixmap(state, size=12, color=None):
 
 
 def kind_glyph(kind):
-    return "\u25b8" if kind == "playlist" else "\u25b9"
+    return "\u25b8" if kind in ("playlist", "channel") else "\u25b9"

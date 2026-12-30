@@ -213,7 +213,7 @@ class DownloadTableModel(QAbstractTableModel):
         if pct is None:
             return None
         item, total = state.get("item"), state.get("total")
-        if entry.kind == "playlist" and item and total and total > 0:
+        if entry.kind in ("playlist", "channel") and item and total and total > 0:
             return min(((item - 1) + pct / 100.0) / total * 100.0, 100.0)
         return min(pct, 100.0)
 

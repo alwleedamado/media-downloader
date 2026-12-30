@@ -124,7 +124,7 @@ C:\bin\media-downloader\
 | FR-7 | A single-video selection may persist the concrete yt-dlp format selector/ID combination returned by resolution. | MUST |
 | FR-8 | A playlist selection must persist a resilient property-based selector (height/container/media mode fallback rule), not blindly reuse a first-item raw format ID across the playlist. | MUST |
 | FR-9 | `Automatic / Best available` is always available even if explicit format resolution fails. | MUST |
-| FR-10 | Per-entry custom output template is supported. If unset, video uses `%(title)s.%(ext)s`; playlist uses `%(playlist_title)s/%(playlist_index)s - %(title)s.%(ext)s`. | MUST |
+| FR-10 | Per-entry custom output template is supported. If unset, video uses `%(title)s.%(ext)s`; playlist and channel use the listing template `%(playlist_title&{}|)s/%(playlist_index&{:03} - |)s%(title)s.%(ext)s` (folder and index only when present, index zero-padded for sorting). | MUST |
 | FR-11 | Per-entry extra yt-dlp arguments and per-entry extra ffmpeg arguments are supported and normally append to global advanced arguments. | MUST |
 | FR-12 | The effective yt-dlp command can be previewed and copied before or during troubleshooting. | SHOULD |
 | FR-13 | Error tracking: non-success exit stores the last relevant yt-dlp error (<=300 chars) and increments attempts; failed rows remain retryable. | MUST |
@@ -132,6 +132,9 @@ C:\bin\media-downloader\
 | FR-15 | Robust job termination uses whole-process-tree termination on Windows. | MUST |
 | FR-16 | Progress parsing captures percentage, size, speed, ETA, playlist item N/M, destination, and already-downloaded messages. | MUST |
 | FR-17 | An entry cannot run twice concurrently. | MUST |
+| FR-18 | Completed jobs can be filed into `<destination>/Completed` (`move_completed`, `completed_subdir`); the entry directory is repointed and the archive merged so later runs stay consistent and idempotent. | SHOULD |
+| FR-19 | The row context menu can move an entry's downloaded files to a user-chosen folder; the move runs off the UI thread, merges the archive, and repoints the entry directory (`last_move_destination` remembered). | SHOULD |
+| FR-18 | A channel URL (`@handle`, `/channel/…`, `/c/…`, `/user/…`) is recognized as `kind="channel"` and requires only the URL: it is pinned to `/videos` when no tab is given, skips per-item format resolution, persists the property selector `bv*[height<=720]+ba/b[height<=720]/best`, and uses the listing output template. | MUST |
 
 ### 3.2 GUI
 
@@ -526,7 +529,9 @@ Config loading merges known defaults without deleting unrecognized legacy keys. 
 Base behavior remains:
 
 - `--remote-components ejs:github`;
-- cookies flags when configured/available;
+- cookies flags when configured/available; every run gets a private copy of
+  the cookie file so concurrent jobs never write back to the shared root
+  `cookies.txt` (yt-dlp rewrites the jar while running, which races);
 - `--download-archive <directory>/.downloaded.txt`;
 - `--windows-filenames`;
 - `--newline`;
@@ -538,14 +543,15 @@ Format behavior:
 
 1. If entry has a saved `format_selector`, pass it with `-f`.
 2. If no selector is saved, use an automatic best-available selector appropriate to media mode.
-3. Playlist selectors use property/fallback rules, not first-item raw IDs.
+3. Playlist selectors use property/fallback rules, not first-item raw IDs; channel entries always use the fixed property selector `bv*[height<=720]+ba/b[height<=720]/best`.
 4. Required merging/conversion is delegated to yt-dlp/ffmpeg.
 
 Output behavior:
 
 1. If entry has `output_template`, use it.
 2. Otherwise video default is `%(title)s.%(ext)s`.
-3. Otherwise playlist default is `%(playlist_title)s/%(playlist_index)s - %(title)s.%(ext)s`.
+3. Otherwise the playlist/channel default is `%(playlist_title&{}|)s/%(playlist_index&{:03} - |)s%(title)s.%(ext)s`. The folder slash is literal (outside the field) so yt-dlp creates the directory; legacy `%(playlist_title&{}/|)s` rows are repaired at command-build time.
+4. On Windows without `LongPathsEnabled`, `--trim-filenames` (default `230`, config `trim_filenames`, `0` disables) keeps long folder + title paths under the 260-character limit; it is skipped when the target directory alone is too long.
 
 Advanced arguments:
 
@@ -554,7 +560,12 @@ Advanced arguments:
 3. Pass global/per-entry ffmpeg args through yt-dlp's ffmpeg/postprocessor argument mechanism; do not start a second independent ffmpeg workflow merely to support custom arguments.
 4. Effective command preview must reflect the final ordered argument list.
 
-Exit codes `0` and `101` remain success.
+Exit codes `0` and `101` remain success. Exit `1` is also success when every
+reported error is ignorable: an unavailable-item skip (private, unavailable,
+members-only, removed) or a thumbnail-embed failure that leaves the media
+intact. Those problems are skipped and the rest of the playlist finishes.
+Thumbnail embedding converts covers to jpg and clears zero-byte leftover
+covers before a run.
 
 ---
 

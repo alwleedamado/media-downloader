@@ -315,7 +315,39 @@ These v2 safety rules remain valid and should survive the Qt rewrite:
 - One active yt-dlp process per entry.
 - Concurrency remains capped by `max_concurrent_downloads`.
 - Pause/stop terminates the full process tree using Windows `taskkill /T /F` semantics with fallback kill handling.
-- Success exit codes remain `0` and `101`.
+- Success exit codes remain `0` and `101`; exit `1` is also success when all
+  reported errors are ignorable (`only_ignorable_errors`): unavailable-item
+  skips (private/members-only/removed) or thumbnail-embed failures. Current
+  yt-dlp exits `1` for ignored errors.
+- Thumbnail embedding uses `--convert-thumbnails jpg` (mp4 cannot carry webp)
+  and zero-byte leftover covers are removed before a run, since yt-dlp would
+  otherwise reuse the empty file and fail forever.
+- Finished jobs move their output into `<directory>/Completed`
+  (`core/organize.py`, `move_completed`, config `move_completed` /
+  `completed_subdir`); the archive is merged across and the entry directory
+  is repointed on the main thread via the `moved` signal, so later runs write
+  into the subfolder and the step is idempotent.
+- The row context menu's *Move downloaded files…* reuses
+  `detect_output_items` / `move_items` to relocate an entry to a chosen
+  folder (worker thread + `MoveSignals.done`), then repoints `entry.directory`
+  and stores `last_move_destination`. Cross-volume moves go through
+  `_safe_move`: copy, verify file-for-file, only then delete the source.
+- On Windows with `LongPathsEnabled` off, `build_cmd` adds `--trim-filenames`
+  (default `230`, config `trim_filenames`, `0` disables) so long channel
+  folders plus long titles stay under the 260-character path limit.
+- Concurrent yt-dlp jobs never share the root `cookies.txt`: every download
+  and every metadata call gets a private copy (`copy_cookies`), deleted when
+  the run ends. yt-dlp writes the jar back, so sharing it races and corrupts.
+- Cookie/login failures are detected (`ytdlp.login_hint`) and surfaced as an
+  actionable message in the job flash and the Add/Edit dialog; a stale jar is
+  a user re-export, not an app bug.
+- yt-dlp's PyInstaller `_MEI*` extraction dirs are pruned from `%TEMP%` at
+  startup (`prune_stale_extraction_dirs`), because killing the process tree
+  skips its cleanup; otherwise a full disk makes the next run fail with
+  `Failed to extract ... _chacha20.pyd`. Jobs warn below 200 MB free.
+- Console subprocesses (`yt-dlp`, `taskkill`) are spawned with
+  `CREATE_NO_WINDOW` on Windows; the GUI runs under `pythonw.exe`, so without
+  it every process would flash its own terminal window.
 - yt-dlp discovery order remains config override → app folder → parent `C:\bin` → PATH.
 - Database migrations remain additive and idempotent.
 
@@ -353,9 +385,14 @@ Per-entry output template wins over kind defaults:
 video default:
 %(title)s.%(ext)s
 
-playlist default:
-%(playlist_title)s/%(playlist_index)s - %(title)s.%(ext)s
+playlist / channel default:
+%(playlist_title&{}|)s/%(playlist_index&{:03} - |)s%(title)s.%(ext)s
 ```
+
+A channel URL (`@handle`, `/channel/…`, `/c/…`, `/user/…`) is recognized by
+`core/channels.py`, pinned to `/videos` when no tab is given, and always uses
+the property selector `bv*[height<=720]+ba/b[height<=720]/best` — never a
+first-item raw id.
 
 Do not invoke arbitrary user advanced arguments through a shell-concatenated command. Preserve argv-list execution and verify Windows quoting in tests.
 

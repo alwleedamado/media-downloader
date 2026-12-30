@@ -16,7 +16,6 @@ class ConfirmDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setModal(True)
-        self.resizable(False)
         self.approved = False
 
         layout = QVBoxLayout(self)
@@ -39,6 +38,7 @@ class ConfirmDialog(QDialog):
         confirm.clicked.connect(self._approve)
         buttons.addWidget(confirm)
         layout.addLayout(buttons)
+        self.setFixedSize(self.sizeHint())
 
     def _approve(self):
         self.approved = True

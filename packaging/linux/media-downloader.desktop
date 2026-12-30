@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Media Downloader
+GenericName=Video Downloader
+Comment=Queue-first playlist and video download console powered by yt-dlp
+Exec=media-downloader
+Icon=media-downloader
+Terminal=false
+Categories=AudioVideo;Video;Network;
+Keywords=download;video;audio;playlist;yt-dlp;
+StartupWMClass=media-downloader

@@ -20,7 +20,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.downloader import build_cmd, tokenize_args
+from ...core.channels import (
+    CHANNEL_LABEL,
+    channel_selector,
+    is_channel_url,
+    normalize_channel_url,
+)
+from ...core.downloader import (
+    TEMPLATE_LISTING,
+    TEMPLATE_VIDEO,
+    build_cmd,
+    preview_output,
+    tokenize_args,
+)
 from ...core.models import Entry
 from .. import theme as C
 from ..widgets.command_preview import CommandPreview
@@ -37,18 +49,6 @@ def _now_stamp():
     from datetime import datetime
 
     return datetime.now().isoformat(timespec="seconds")
-
-
-def _template_preview(template, title, kind):
-    ext = "mp4"
-    if kind == "video":
-        return (template.replace("%(title)s", title or "Example Video")
-                .replace("%(ext)s", ext))
-    return (template
-            .replace("%(playlist_title)s", title or "Example Playlist")
-            .replace("%(playlist_index)s", "01")
-            .replace("%(title)s", title or "Example Video")
-            .replace("%(ext)s", ext))
 
 
 class DownloadDialog(QDialog):
@@ -84,6 +84,7 @@ class DownloadDialog(QDialog):
             self.url_edit.setText(self._clipboard_url())
         self.url_edit.textEdited.connect(lambda _t: self._schedule_resolve())
         self.url_edit.textChanged.connect(lambda _t: self._schedule_resolve())
+        self.url_edit.textChanged.connect(lambda _t: self._sync_default_template())
         layout.addWidget(self.url_edit)
 
         self.preview_label = QLabel(
@@ -212,18 +213,20 @@ class DownloadDialog(QDialog):
     def _current_template(self):
         if self.entry and self.entry.output_template:
             return self.entry.output_template
-        kind = self.entry.kind if self.entry else "playlist"
-        if kind == "video":
-            return "%(title)s.%(ext)s"
-        return "%(playlist_title)s/%(playlist_index)s - %(title)s.%(ext)s"
+        return TEMPLATE_VIDEO if self._guess_kind() == "video" \
+            else TEMPLATE_LISTING
 
     def _guess_kind(self):
-        url = self.url_edit.text().strip()
-        if "watch?v=" in url and "list=" not in url:
-            return "video"
+        url = self._normalized_url()
+        if is_channel_url(url):
+            return "channel"
         if self.entry and url == self.entry.url:
             return self.entry.kind
+        if "watch?v=" in url and "list=" not in url:
+            return "video"
         if "list=" in url:
+            return "playlist"
+        if self._resolution is not None and self._resolution.kind == "playlist":
             return "playlist"
         return "video"
 
@@ -259,7 +262,7 @@ class DownloadDialog(QDialog):
         self._resolve_url()
 
     def _resolve_url(self):
-        url = self.url_edit.text().strip()
+        url = self._normalized_url()
         if not url.startswith("http"):
             return
         if url == self._resolved_url and self._resolution is not None:
@@ -276,10 +279,15 @@ class DownloadDialog(QDialog):
         signals.failed.connect(self._on_failed)
 
         def work():
+            from ...core.models import FormatResolution
             from ...core.ytdlp import fetch_format_json, fetch_meta, YtdlpError
 
             title, meta_kind = fetch_meta(self.config, self.ytdlp, url)
             signals.meta.emit(title, meta_kind, url)
+            if is_channel_url(url):
+                signals.resolved.emit(url, FormatResolution(
+                    title=title, kind="channel", formats=[]))
+                return
             try:
                 raw = fetch_format_json(self.config, self.ytdlp, url)
             except YtdlpError as exc:
@@ -319,14 +327,13 @@ class DownloadDialog(QDialog):
         return getattr(self, "_token", 0)
 
     def _on_meta(self, title, kind, url):
-        if url != self.url_edit.text().strip():
+        if url != self._normalized_url():
             return
-        kind_label = "playlist" if kind == "playlist" else "video"
-        duration = ""
+        kind_label = self._kind_label("channel" if is_channel_url(url) else kind)
         self.preview_label.setText(f"\u2713 {title} \xb7 {kind_label}")
 
     def _on_resolved(self, url, resolution):
-        if url != self.url_edit.text().strip():
+        if url != self._normalized_url():
             return
         self.format_cache[url] = resolution
         self._apply_resolution(url, resolution)
@@ -336,7 +343,7 @@ class DownloadDialog(QDialog):
             return
         self._resolution = resolution
         self._resolved_url = url
-        kind_label = "playlist" if resolution.kind == "playlist" else "video"
+        kind_label = self._kind_label(resolution.kind)
         duration = resolution.duration
         duration_text = ""
         if duration:
@@ -346,21 +353,29 @@ class DownloadDialog(QDialog):
                                      if hours else f"{minutes}:{seconds:02d}")
         self.preview_label.setText(
             f"\u2713 {resolution.title or url}{duration_text} \xb7 {kind_label}")
-        self.format_combo.set_resolution(resolution)
+        if resolution.kind == "channel":
+            self.format_combo.set_channel_default(channel_selector())
+        else:
+            self.format_combo.set_resolution(resolution)
         self.retry_button.hide()
+        self._sync_default_template()
         self._refresh_preview()
         self._refresh_command()
 
     def _on_failed(self, url, message, details=""):
-        if url != self.url_edit.text().strip():
+        if url != self._normalized_url():
             return
         self._resolution = None
+        from ...core.ytdlp import failure_hint
+
+        hint = failure_hint(message + details)
         self.format_combo.set_failed(message)
         self.retry_button.show()
+        suffix = f" {hint}" if hint else ""
         self.preview_label.setText(
-            f"Format resolution failed: {message} "
+            f"Format resolution failed: {message}{suffix} "
             "Automatic / Best available remains usable.")
-        self._log_failure(url, message, details)
+        self._log_failure(url, message + (f"\n{hint}" if hint else ""), details)
 
     def _log_failure(self, url, message, details=""):
         try:
@@ -381,10 +396,46 @@ class DownloadDialog(QDialog):
 
     def _refresh_preview(self, *_):
         template = self.template_edit.text().strip() or self._current_template()
-        title = self._resolved_title()
-        kind = self._guess_kind()
         self.template_preview.setText(
-            "Preview: " + _template_preview(template, title, kind))
+            "Preview: " + preview_output(
+                template, self._resolved_title(), self._guess_kind()))
+
+    def _normalized_url(self):
+        return normalize_channel_url(self.url_edit.text().strip())
+
+    @staticmethod
+    def _kind_label(kind):
+        return kind if kind in ("channel", "playlist") else "video"
+
+    def _format_selection(self, kind):
+        """(selector, media_mode, format_label) for the current dialog state.
+
+        Channels ignore the picker: every item gets the same property-based
+        selector instead of a raw first-item format id.
+        """
+        if kind == "channel":
+            return channel_selector(), "video_audio", CHANNEL_LABEL
+        fmt = self.format_combo.current_format()
+        selector = fmt.selector if fmt else None
+        if fmt is not None and kind == "playlist":
+            from ...core.formats import playlist_selector_for
+
+            selector = playlist_selector_for(fmt)
+        if fmt is not None:
+            return selector, fmt.group, fmt.label
+        base = self.entry
+        media_mode = ("audio_only" if base and base.audio_only
+                      else (base.media_mode if base else "video_audio"))
+        return selector, media_mode, None
+
+    def _sync_default_template(self):
+        """Upgrade an untouched default template once the kind is resolved."""
+        current = self.template_edit.text().strip()
+        if current and current not in (TEMPLATE_VIDEO, TEMPLATE_LISTING):
+            return
+        default = self._current_template()
+        if current != default:
+            self.template_edit.setText(default)
 
     def _refresh_command(self, *_args):
         entry = self._preview_entry()
@@ -397,21 +448,13 @@ class DownloadDialog(QDialog):
         self.command_preview.set_command(cmd)
 
     def _preview_entry(self):
-        url = self.url_edit.text().strip()
+        url = self._normalized_url()
         if not url:
             return None
-        fmt = self.format_combo.current_format()
         base = self.entry
         template = self.template_edit.text().strip() or None
-        if base and template == self._current_template() and \
-                not self.template_edit.text().strip():
-            template = base.output_template
         kind = base.kind if base else self._guess_kind()
-        selector = fmt.selector if fmt else None
-        if fmt is not None and kind == "playlist":
-            from ...core.formats import playlist_selector_for
-
-            selector = playlist_selector_for(fmt)
+        selector, media_mode, format_label = self._format_selection(kind)
         return Entry(
             id=base.id if base else 0,
             url=url,
@@ -424,10 +467,8 @@ class DownloadDialog(QDialog):
             quality=base.quality if base else None,
             audio_only=base.audio_only if base else 0,
             format_selector=selector,
-            format_label=fmt.label if fmt else None,
-            media_mode=(fmt.group if fmt else
-                        ("audio_only" if base and base.audio_only
-                         else (base.media_mode if base else "video_audio"))),
+            format_label=format_label,
+            media_mode=media_mode,
             output_template=template,
             extra_ytdlp_args=tokenize_args(self.ytdlp_args_edit.toPlainText()),
             extra_ffmpeg_args=tokenize_args(self.ffmpeg_args_edit.toPlainText()),
@@ -436,7 +477,7 @@ class DownloadDialog(QDialog):
     # ----- commit -----
 
     def _confirm(self):
-        url = self.url_edit.text().strip()
+        url = self._normalized_url()
         directory = self.dir_edit.text().strip()
         if not url.startswith("http"):
             self.error_label.setText("Enter a valid URL (must start with http).")
@@ -445,25 +486,18 @@ class DownloadDialog(QDialog):
             self.error_label.setText("Choose a target directory.")
             return
         directory = str(Path(os.path.expandvars(directory)).expanduser())
-        fmt = self.format_combo.current_format()
         template = self.template_edit.text().strip()
         base = self.entry
         kind = base.kind if base else self._guess_kind()
-        selector = fmt.selector if fmt else None
-        if fmt is not None and kind == "playlist":
-            from ...core.formats import playlist_selector_for
-
-            selector = playlist_selector_for(fmt)
+        selector, media_mode, format_label = self._format_selection(kind)
         self.result_data = {
             "url": url,
             "directory": directory,
             "kind": kind,
             "title": self._resolved_title() or (base.title if base else None),
             "format_selector": selector,
-            "format_label": fmt.label if fmt else None,
-            "media_mode": (fmt.group if fmt else
-                           ("audio_only" if base and base.audio_only
-                            else (base.media_mode if base else "video_audio"))),
+            "format_label": format_label,
+            "media_mode": media_mode,
             "output_template": template or None,
             "extra_ytdlp_args": tokenize_args(self.ytdlp_args_edit.toPlainText()),
             "extra_ffmpeg_args": tokenize_args(self.ffmpeg_args_edit.toPlainText()),

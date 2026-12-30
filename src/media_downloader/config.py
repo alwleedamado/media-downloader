@@ -12,8 +12,6 @@ from pathlib import Path
 from .constants import CONFIG_PATH
 
 DEFAULTS = {
-    "ytdlp_path": "",
-    "default_directory": "",
     "cookies_file": "%USERPROFILE%/Downloads/cookies.txt",
     "cookies_from_browser": "",
     "write_subs": True,
@@ -23,6 +21,9 @@ DEFAULTS = {
     "limit_rate": "",
     "concurrent_fragments": 4,
     "max_concurrent_downloads": 3,
+    "trim_filenames": 230,
+    "move_completed": True,
+    "completed_subdir": "Completed",
     "extra_ytdlp_args": [],
     "extra_ffmpeg_args": [],
     "theme": "system",

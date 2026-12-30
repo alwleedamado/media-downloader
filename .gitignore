@@ -2,3 +2,12 @@ __pycache__/
 *.pyc
 .venv/
 logs/
+build/
+dist/
+*.spec
+
+# Local runtime state and credentials
+config.json
+yt_playlists.db
+*.db
+cookies*.txt

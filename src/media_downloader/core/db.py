@@ -40,6 +40,19 @@ MIGRATIONS = {
     "extra_ffmpeg_args": "ALTER TABLE downloads ADD COLUMN extra_ffmpeg_args TEXT",
 }
 
+DOWNLOADED_MEDIA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS downloaded_media (
+    entry_id INTEGER NOT NULL,
+    extractor TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    downloaded_at TEXT NOT NULL,
+    PRIMARY KEY (entry_id, extractor, media_id),
+    FOREIGN KEY (entry_id) REFERENCES downloads(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS downloaded_media_lookup
+ON downloaded_media (entry_id, extractor, media_id);
+"""
+
 UPDATABLE_TEXT = (
     "url",
     "directory",
@@ -58,9 +71,10 @@ def _now():
 
 
 def connect(path=DB_PATH):
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute(SCHEMA)
+    conn.executescript(DOWNLOADED_MEDIA_SCHEMA)
     cols = {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
     for column, ddl in MIGRATIONS.items():
         if column not in cols:
@@ -144,4 +158,50 @@ def increment_attempts(conn, entry_id):
 
 def delete_entry(conn, entry_id):
     conn.execute("DELETE FROM downloads WHERE id = ?", (entry_id,))
+    conn.commit()
+
+
+def mark_media_downloaded(conn, entry_id, extractor, media_id):
+    """Record one successful yt-dlp item against a download entry."""
+    extractor = str(extractor or "generic").strip() or "generic"
+    media_id = str(media_id or "").strip()
+    if not media_id:
+        return False
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO downloaded_media "
+            "(entry_id, extractor, media_id, downloaded_at) VALUES (?, ?, ?, ?)",
+            (entry_id, extractor, media_id, _now()),
+        )
+        conn.commit()
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def media_is_downloaded(conn, entry_id, extractor, media_id):
+    """True when this media item is already recorded for the entry."""
+    row = conn.execute(
+        "SELECT 1 FROM downloaded_media "
+        "WHERE entry_id = ? AND extractor = ? AND media_id = ?",
+        (entry_id, str(extractor or "generic"), str(media_id or "")),
+    ).fetchone()
+    return row is not None
+
+
+def downloaded_media_ids(conn, entry_id):
+    """Return the stored (extractor, media_id) pairs for an entry."""
+    return [
+        (row["extractor"], row["media_id"])
+        for row in conn.execute(
+            "SELECT extractor, media_id FROM downloaded_media "
+            "WHERE entry_id = ? ORDER BY downloaded_at, media_id",
+            (entry_id,),
+        )
+    ]
+
+
+def purge_media_records(conn, entry_id):
+    """Remove all completed-media records for an entry."""
+    conn.execute("DELETE FROM downloaded_media WHERE entry_id = ?", (entry_id,))
     conn.commit()

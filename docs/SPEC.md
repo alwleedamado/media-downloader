@@ -140,7 +140,7 @@ class Entry:
     added_at: str
     finished_at: str | None
 
-    kind: str = "playlist"
+    kind: str = "playlist"          # "video" | "playlist" | "channel"
 
     # v2 compatibility fields (still readable)
     quality: str | None = None
@@ -277,6 +277,10 @@ Status behavior:
 
 - start path → `downloading`, increment attempts;
 - success rc 0/101 → `done`, stamp `finished_at`;
+- rc 1 where every reported error is ignorable — an unavailable-item skip
+  (private, members-only, removed) or a thumbnail-embed failure
+  (`only_ignorable_errors`) → `done`; yt-dlp exits 1 for ignored errors, it
+  no longer returns 101;
 - user pause/stop → `paused`;
 - other rc → `error`, store last error;
 - marking pending/done clears `last_error` unless explicitly preserving diagnostic history.
@@ -288,9 +292,51 @@ Status behavior:
 ```python
 find_ytdlp(config) -> str
 cookies_file(config) -> Path | None
+copy_cookies(config) -> Path | None
+cleanup_cookies(path) -> None
 fetch_meta(config, ytdlp, url, timeout=120) -> tuple[str, str]
 fetch_format_json(config, ytdlp, url, timeout=120) -> dict
 ```
+
+#### Cookies are per run
+
+yt-dlp rewrites the cookie jar it is given while it runs. Two concurrent
+jobs sharing one `cookies.txt` can interleave writes and corrupt it, so the
+root file is never passed to a process directly:
+
+- `copy_cookies` makes a private copy under
+  `<temp>/media-downloader-cookies/cookies-<pid>-<uuid>.txt` and returns it;
+  `cleanup_cookies` deletes it when the run ends (also on failure/timeout).
+- The download job (`main_window._job_main`) makes one copy per entry and
+  passes it to `build_cmd(..., cookies_path=...)`.
+- Metadata/format calls (`_run`) make a copy per invocation.
+- Leftover copies older than `COOKIE_COPY_TTL` (24 h) are pruned lazily.
+- `build_cmd` and `_auth_flags` still take `cookies_path=None` for previews,
+  which then show the configured root path; no process uses it.
+
+When yt-dlp reports a cookie/login problem — "sign in to confirm you're not a
+bot", "cookies are no longer valid", a failed browser cookie-database copy —
+`login_hint(text)` returns an actionable message. The job runner puts it in
+the error flash and the output buffer, and the Add/Edit dialog appends it to
+the format-resolution failure, so an expired jar points at the fix instead of
+showing only the raw yt-dlp error.
+
+#### yt-dlp extraction temp
+
+yt-dlp is a PyInstaller one-file exe; it unpacks itself into
+`%TEMP%/_MEI<...>` and only removes that on a clean exit. The app kills the
+process tree on pause/stop, so those dirs accumulate until the disk fills and
+the next run fails with `Failed to extract ... _chacha20.pyd` (exit
+`4294967295`).
+
+`prune_stale_extraction_dirs(max_age=1800)` removes `_MEI*` dirs from
+`%TEMP%` and is called once at startup (`app.py`) — only there, never while a
+job of this process runs, so a long download's extraction dir is never pulled
+out from under it. Recent dirs (and, when the name is numeric, dirs whose PID
+is alive) are kept.
+
+Jobs also warn when the destination drive has less than `LOW_SPACE_BYTES`
+(200 MB) free, since a full disk breaks extraction and downloads alike.
 
 `find_ytdlp` order remains:
 
@@ -463,13 +509,47 @@ For old v2 rows with no v3 selector:
 #### Output template contract
 
 ```python
+TEMPLATE_VIDEO = "%(title)s.%(ext)s"
+TEMPLATE_LISTING = ("%(playlist_title&{}|)s/"
+                    "%(playlist_index&{:03} - |)s%(title)s.%(ext)s")
+
 if entry.output_template:
-    template = entry.output_template
+    template = normalize_template(entry.output_template)
 elif entry.kind == "video":
-    template = "%(title)s.%(ext)s"
-else:
-    template = "%(playlist_title)s/%(playlist_index)s - %(title)s.%(ext)s"
+    template = TEMPLATE_VIDEO
+else:                          # playlist | channel
+    template = TEMPLATE_LISTING
 ```
+
+The listing conditional emits the folder and index prefix only when
+`playlist_title` / `playlist_index` exist, and zero-pads the index so `010`
+sorts after `009`.
+
+The trailing `/` after `%(playlist_title&{}|)s` **must stay outside the
+field**. yt-dlp only splits directories on literal `/` characters in the
+template; a `/` inside a conditional replacement (`&{}/`) is treated as part
+of the field value and sanitized into the next path segment, so the playlist
+folder is never created. `normalize_template` repairs saved rows and custom
+templates that still use the old `%(playlist_title&{}/|)s` form.
+
+#### Windows path length
+
+Without the Windows long-path setting (`LongPathsEnabled`, off by default)
+paths over 260 characters fail with `[Errno 2]` "unable to open for writing"
+on the temporary `.part` / `.srt.part` names, even when the shorter final
+names fit. Channel folders plus long titles reach that routinely.
+
+`build_cmd` therefore appends `--trim-filenames <n>` when running on Windows
+with long paths disabled. `trim_filenames_limit` returns:
+
+- `None` on non-Windows, when `LongPathsEnabled` is set, or when the
+  `trim_filenames` config key is `0`/invalid;
+- otherwise the configured length (default `230`).
+
+`--trim-filenames` truncates the whole rendered path from the start, so the
+flag is only added when `len(entry.directory) + 1 < limit`, i.e. when the
+target directory itself survives untouched. Enabling `LongPathsEnabled`
+removes the need for trimming; `yt-dlp.exe` is already `longPathAware`.
 
 #### Extra yt-dlp args
 
@@ -502,7 +582,68 @@ line       → text
 
 `run_stream` keeps stdout/stderr merged, text UTF-8, `errors="replace"`, line buffering, and stores `proc_holder["proc"]` while active.
 
-Success codes remain `0` and `101`.
+Every console subprocess — `run_stream`, `ytdlp._run`, and `kill_tree` — is
+spawned with `creationflags=subprocess_creationflags()` (`CREATE_NO_WINDOW`
+on Windows). The GUI runs under `pythonw.exe` with no console, so without the
+flag each yt-dlp/taskkill process would open its own visible terminal window.
+yt-dlp hides its own ffmpeg children via `STARTUPINFO`/`SW_HIDE`.
+
+Success codes remain `0` and `101`. Additionally, exit code `1` counts as
+success when every `ERROR:` line collected during the run is ignorable
+(`only_ignorable_errors`): either an unavailable-item message
+(`SKIPPED_ITEM_RE`: private video, unavailable, members-only,
+removed/terminated) or a thumbnail-embed failure (`THUMBNAIL_EMBED_RE`:
+unable to embed, could not determine image type, skipping embedding, error
+opening output files). `--ignore-errors` makes yt-dlp skip such problems and
+finish the playlist, but current yt-dlp still exits `1`.
+
+#### Thumbnails
+
+When `embed_thumbnail` is on, `build_cmd` also passes `--convert-thumbnails
+jpg`: mp4 cannot carry a webp cover, so without the conversion the embed
+falls back to ffmpeg and fails with "Invalid data found".
+
+Interrupted runs can leave zero-byte `.webp`/`.jpg` covers behind. yt-dlp
+then sees "thumbnail is already present", tries to embed an empty image, and
+fails on every later run. Before a job with `embed_thumbnail` enabled,
+`cleanup_empty_thumbnails(entry.directory)` deletes zero-byte
+thumbnail-extension files so yt-dlp fetches a real one.
+
+#### Post-download: Completed folder
+
+When `move_completed` is on (default), each job whose run finished as `done`
+moves its output into `<directory>/<completed_subdir>`:
+
+- `core/organize.py::move_completed(directory, paths, subdir)` derives the
+  top-level items from the destination paths seen this run; a listing gets
+  its `<playlist_title>` folder moved, a single video is moved together with
+  its sidecars (same stem).
+- The download archive is merged into `<subdir>/.downloaded.txt` so existing
+  videos stay skipped, and `MainWindow._on_moved` repoints
+  `entry.directory` to the new folder via `db.update_entry`. Later runs
+  therefore download straight into the subfolder and the step is idempotent.
+- `is_completed_directory` short-circuits when the directory already ends in
+  the subfolder name (case-insensitive); a move failure never fails the job,
+  it is reported in the output buffer instead.
+
+Config keys: `move_completed` (bool, default `True`), `completed_subdir`
+(string, default `Completed`); both are editable in Settings → Downloads.
+
+The same machinery backs the row context menu's *Move downloaded files…*:
+`detect_output_items` finds the entry's produced top-level items under
+`entry.directory` (exact `entry.title` match first, otherwise the user picks
+from the candidate list), then `move_items(..., archive_source)` moves the
+chosen item into the picked folder and merges the archive. The move runs on a
+worker thread (`MoveSignals.done`) so a large cross-drive move never blocks
+the UI, and `_on_move_done` repoints `entry.directory` to the destination and
+remembers it as `last_move_destination`. Destination must be outside the
+source and must not already contain the item.
+
+`_safe_move` protects the source: same-volume moves are a rename, but a
+cross-volume move copies first and verifies the destination file-for-file
+(relative path + size); only then is the source deleted. If verification
+fails the partial copy is removed and the source is kept, so a flaky or
+full external drive cannot cost the originals.
 
 `kill_tree` continues to prefer:
 
@@ -687,7 +828,7 @@ Main-thread slots perform DB writes and model updates.
 {
     "url": str,
     "directory": str,
-    "kind": "video" | "playlist",
+    "kind": "video" | "playlist" | "channel",
     "title": str | None,
     "format_selector": str | None,
     "format_label": str | None,
@@ -707,6 +848,11 @@ Behavior:
 - Format control displays `Resolving available formats…` until resolution completes.
 - Resolved choices are grouped Varia-style.
 - Failure leaves `Automatic / Best available` selectable and shows Retry.
+- Channel URLs (`/@handle`, `/channel/…`, `/c/…`, `/user/…`) resolve as
+  `kind="channel"`: the URL is pinned to `/videos` when no tab is given, only
+  metadata is fetched (no format resolution, so a channel never fails on its
+  first item), and the picker is replaced by the fixed property selector
+  `bv*[height<=720]+ba/b[height<=720]/best`.
 - Output-template preview uses available title/kind metadata.
 - Advanced args are tokenized with a parser that preserves quoted values; do not use simple `.split()`.
 - Effective command preview can be opened/copied before commit when enough data is available.

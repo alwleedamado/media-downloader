@@ -16,14 +16,25 @@ def main(argv=None):
     app.setApplicationName(APP_NAME)
     config = Config()
 
-    from .core.ytdlp import find_ytdlp
+    from .core.ytdlp import prune_stale_extraction_dirs
+
+    # yt-dlp is a PyInstaller one-file exe; killed runs leave _MEI* dirs that
+    # pile up in %TEMP% until extraction fails with a full disk.
+    try:
+        prune_stale_extraction_dirs()
+    except Exception:
+        pass
 
     try:
-        ytdlp = find_ytdlp(config)
-    except SystemExit as exc:
+        import yt_dlp  # noqa: F401
+    except ImportError:
         C.theme.apply(app, "dark")
-        QMessageBox.critical(None, APP_NAME, str(exc))
+        QMessageBox.critical(
+            None, APP_NAME,
+            "yt-dlp is not installed. Install project dependencies and try again.")
         return 1
+
+    ytdlp = "python"
 
     from .core import db as database
 

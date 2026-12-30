@@ -126,6 +126,16 @@ class SettingsDialog(QDialog):
         self.embed_thumbnail = QCheckBox("Embed thumbnails", self)
         self.embed_thumbnail.setChecked(bool(self.config.get("embed_thumbnail")))
         layout.addWidget(self.embed_thumbnail)
+        self.move_completed = QCheckBox(
+            "Move finished downloads into a subfolder", self)
+        self.move_completed.setChecked(bool(self.config.get("move_completed")))
+        layout.addWidget(self.move_completed)
+        row = self._row(layout, "Completed folder name")
+        self.completed_subdir = QLineEdit(
+            str(self.config.get("completed_subdir") or "Completed"), self)
+        self.completed_subdir.setMaximumWidth(200)
+        row.addWidget(self.completed_subdir)
+        row.addStretch(1)
         row = self._row(layout, "Speed limit")
         self.limit_rate = QLineEdit(str(self.config.get("limit_rate") or ""), self)
         self.limit_rate.setPlaceholderText("e.g. 5M \xb7 empty = off")
@@ -183,16 +193,6 @@ class SettingsDialog(QDialog):
 
     def _build_advanced(self):
         page, layout = self._page()
-        row = self._row(layout, "yt-dlp path")
-        self.ytdlp_path = QLineEdit(str(self.config.get("ytdlp_path") or ""), self)
-        browse = QPushButton("Browse\u2026", self)
-        browse.clicked.connect(lambda: self._browse_file(self.ytdlp_path))
-        row.addWidget(self.ytdlp_path, 1)
-        row.addWidget(browse)
-        hint = QLabel("empty = automatic discovery (app folder \u2192 C:\\bin \u2192 PATH)", self)
-        hint.setProperty("dim", True)
-        layout.addWidget(hint)
-
         layout.addWidget(QLabel("Global extra yt-dlp arguments", self))
         self.extra_ytdlp = QPlainTextEdit(self)
         self.extra_ytdlp.setFixedHeight(56)
@@ -285,13 +285,13 @@ class SettingsDialog(QDialog):
             "sub_langs": self.sub_langs.text().strip() or "en.*,en-orig",
             "embed_metadata": self.embed_metadata.isChecked(),
             "embed_thumbnail": self.embed_thumbnail.isChecked(),
+            "move_completed": self.move_completed.isChecked(),
+            "completed_subdir": self.completed_subdir.text().strip() or "Completed",
             "limit_rate": self.limit_rate.text().strip(),
             "concurrent_fragments": int(self.fragments.value()),
             "cookies_file": self._store_cookies_path(self.cookies_file.text()),
             "cookies_from_browser": self.cookies_browser.text().strip(),
             "theme": self.theme_combo.currentData() or "system",
-            "ytdlp_path": self.ytdlp_path.text().strip(),
-            "extra_ytdlp_args": self._args_from_editor(self.extra_ytdlp),
             "extra_ffmpeg_args": self._args_from_editor(self.extra_ffmpeg),
         }
         for key, value in updates.items():

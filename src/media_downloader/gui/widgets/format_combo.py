@@ -44,6 +44,14 @@ class FormatComboBox(QComboBox):
         self._set_placeholder("Automatic / Best available")
         self.setItemData(0, message, Qt.ItemDataRole.ToolTipRole)
 
+    def set_channel_default(self, selector, label=None):
+        """Single fixed choice for channels (no per-item format picking)."""
+        self._resolving = False
+        self.setEnabled(True)
+        self._set_placeholder(label or "720p or below (highest available)")
+        self.setItemData(0, f"selector: {selector}",
+                         Qt.ItemDataRole.ToolTipRole)
+
     def set_resolution(self, resolution):
         """Populate grouped choices; Automatic stays first and selectable."""
         self._resolving = False

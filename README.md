@@ -26,8 +26,8 @@ C:\bin\media-downloader\
 - `python run.py` (preferably with `.venv\Scripts\python.exe`), or
 - `media-downloader` from any shell (PATH shim in `C:\bin`).
 
-Dependencies: `PySide6` (in `.venv`), `yt-dlp.exe` (discovered from config
-override → app folder → `C:\bin` → PATH; NOT part of the app), `ffmpeg` on PATH.
+Dependencies: `PySide6` (in `.venv`), `yt-dlp` (Python package, in `.venv`), and `ffmpeg` on PATH.
+Downloaded media IDs are stored in SQLite, not in `.downloaded.txt` files.
 
 ## The console
 
@@ -70,6 +70,43 @@ Audio only      M4A · AAC · 130 kbps · 11.6 MB
 - Per-entry output template with preview and per-entry yt-dlp/ffmpeg args are
   under the dialog's Advanced section, with an effective-command preview.
 
+## Channels
+
+Paste a channel URL and nothing else — `@handle`, `/channel/UC…`, `/c/…`, or
+`/user/…`. The app pins it to the Videos tab (`/videos`) unless you name a tab
+yourself, stores it as a channel, and applies channel defaults:
+
+- **720p or below, per video** — the fixed property selector
+  `bv*[height<=720]+ba/b[height<=720]/best` picks each video's own best stream
+  at or below 720p. It is never the resolved first item's raw format id, so the
+  same row works for every video in the channel. The format picker shows this
+  fixed choice; there is nothing to pick per channel.
+- **Folder + sortable index** — the listing template
+  `%(playlist_title&{}|)s/%(playlist_index&{:03} - |)s%(title)s.%(ext)s` files
+  each video under the channel folder with a zero-padded `playlist_index`, so
+  `010` sorts after `009`. A video outside any listing still saves flat. The
+  `/` stays outside the conditional field because yt-dlp only treats literal
+  slashes as directory separators.
+
+Re-running the row resumes the channel and skips videos already fetched via the
+archive. `/streams`, `/shorts`, and `/playlists` tabs are kept as given, so add
+them as separate rows if you want those too.
+
+## Completed folder
+
+Finished jobs are filed into a `Completed` subfolder of their destination
+(Settings → Downloads → *Move finished downloads into a subfolder*, rename it
+there or via `completed_subdir`). The row is repointed at the subfolder and the
+download archive is merged across, so re-running keeps downloading into
+`Completed` and never re-fetches what is already there. Turn it off or move a
+single row back by hand if you prefer a flat layout.
+
+To relocate one entry (for example onto an external drive), right-click its row
+and pick **Move downloaded files…** — choose what to move if the folder holds
+several entries, pick the destination, and the row is repointed there with its
+archive carried along, so it keeps skipping what it already downloaded. The
+copy runs in the background, so a 20 GB cross-drive move won't freeze the UI.
+
 ## Themes
 
 System / Light / Dark — cycle with the ◐ button or pick in Settings →
@@ -90,7 +127,15 @@ are preserved and used only for compatibility.
 
 - `python tools\smoke.py` — offline checks: config compatibility, additive DB
   migration (twice, on a copy), format resolution/labels/selectors against
-  checked-in fixtures, command building (all layering rules), line
-  classification, argument tokenizer, Qt imports. Never touches the real DB.
+  checked-in fixtures, channel URL detection/normalization/defaults, command
+  building (all layering rules), line classification, argument tokenizer, Qt
+  imports, and the channel add flow. Never touches the real DB.
 - Env overrides for tests: `MEDIA_DOWNLOADER_DB`, `MEDIA_DOWNLOADER_CONFIG`.
+- Releases: pushing a `v<version>` tag (matching `pyproject.toml`), or manually
+  dispatching the Release workflow with an existing version tag, runs
+  `.github\workflows\release.yml` — smoke tests on Windows/macOS/Linux, then
+  installers and portable builds (Windows `.exe` via Inno Setup + zip, macOS
+  `.dmg` + zip, Linux `.deb` + tar.gz; yt-dlp bundled, ffmpeg still from PATH)
+  plus the wheel/sdist attached to the GitHub Release. Packaging helpers live
+  under `packaging\`.
 - Design authority: `docs\SRS.md`, `docs\SPEC.md`, `docs\HANDOFF.md`.

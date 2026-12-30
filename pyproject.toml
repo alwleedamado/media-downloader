@@ -7,7 +7,7 @@ name = "media-downloader"
 version = "3.0.0"
 description = "Playlist and video download console powered by yt-dlp (PySide6 Qt GUI)."
 requires-python = ">=3.10"
-dependencies = ["PySide6>=6.6"]
+dependencies = ["PySide6>=6.6", "yt-dlp>=2024.12.23"]
 
 [project.scripts]
 media-downloader = "media_downloader.app:main"
