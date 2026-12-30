@@ -27,8 +27,8 @@ class ActiveJobCard(QFrame):
             .replace("@border", C.theme.tokens["border"])
             .replace("@radius", f"{C.RADIUS}px"))
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(12, 9, 12, 9)
+        layout.setSpacing(6)
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -43,6 +43,7 @@ class ActiveJobCard(QFrame):
         self.info_label.setStyleSheet(
             f"color: {C.theme.tokens['text_dim']};")
         self.stop_button = QPushButton("Pause", self)
+        self.stop_button.setObjectName("flat")
         self.stop_button.clicked.connect(self._emit_stop)
         top.addWidget(self.title_label)
         top.addWidget(self.bar, 1)

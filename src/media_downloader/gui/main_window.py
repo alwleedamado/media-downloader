@@ -137,8 +137,8 @@ class MainWindow(QMainWindow):
         central = QWidget(self)
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(10, 8, 10, 6)
-        root.setSpacing(6)
+        root.setContentsMargins(18, 14, 18, 10)
+        root.setSpacing(10)
 
         self._build_header(root)
         self._build_actions(root)
@@ -165,30 +165,45 @@ class MainWindow(QMainWindow):
 
     def _build_header(self, root):
         header = QHBoxLayout()
-        header.setSpacing(8)
+        header.setSpacing(10)
+
+        mark = QLabel("MD", self)
+        mark.setFixedSize(38, 38)
+        mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        mark.setStyleSheet(
+            f"background: {C.theme.tokens['accent_dim']}; "
+            f"color: {C.theme.tokens['accent']}; "
+            "border: 1px solid " + C.theme.tokens['accent'] + "; "
+            f"border-radius: {C.RADIUS}px; font-weight: 700; font-size: 11pt;")
+        header.addWidget(mark)
+
+        identity = QVBoxLayout()
+        identity.setSpacing(0)
         title = QLabel(APP_NAME, self)
         title.setProperty("title", True)
-        header.addWidget(title)
-        version = QLabel(__version__, self)
-        version.setProperty("dim", True)
-        header.addWidget(version)
+        identity.addWidget(title)
+        subtitle = QLabel("Download queue", self)
+        subtitle.setProperty("dim", True)
+        identity.addWidget(subtitle)
+        header.addLayout(identity)
+
         header.addStretch(1)
         self.search_edit = QLineEdit(self)
         self.search_edit.setProperty("search", True)
-        self.search_edit.setPlaceholderText("Search downloads\u2026")
+        self.search_edit.setPlaceholderText("Search downloads…")
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setFixedWidth(260)
+        self.search_edit.setFixedWidth(300)
         self.search_edit.textChanged.connect(self._on_search)
         header.addWidget(self.search_edit)
-        self.theme_button = QPushButton("\u25d0", self)
+        self.theme_button = QPushButton("◐", self)
         self.theme_button.setObjectName("flat")
-        self.theme_button.setFixedWidth(30)
+        self.theme_button.setFixedSize(34, 34)
         self.theme_button.setToolTip("Cycle theme (System / Light / Dark)")
         self.theme_button.clicked.connect(self._cycle_theme)
         header.addWidget(self.theme_button)
-        settings_button = QPushButton("\u2699", self)
+        settings_button = QPushButton("⚙", self)
         settings_button.setObjectName("flat")
-        settings_button.setFixedWidth(30)
+        settings_button.setFixedSize(34, 34)
         settings_button.setToolTip("Settings")
         settings_button.clicked.connect(self.open_settings)
         header.addWidget(settings_button)
@@ -196,15 +211,16 @@ class MainWindow(QMainWindow):
 
     def _build_actions(self, root):
         bar = QHBoxLayout()
-        bar.setSpacing(6)
-        self.add_button = QPushButton("+ Add", self)
+        bar.setSpacing(7)
+        self.add_button = QPushButton("+  Add download", self)
+        self.add_button.setObjectName("primary-button")
         self.add_button.clicked.connect(self.add_download)
         self.start_button = QPushButton("Start", self)
         self.start_button.clicked.connect(self.start_selected)
-        self.pause_all_button = QPushButton("Pause All", self)
+        self.pause_all_button = QPushButton("Pause all", self)
         self.pause_all_button.clicked.connect(self.pause_all)
         self.pause_all_button.setEnabled(False)
-        self.retry_button = QPushButton("Retry Failed", self)
+        self.retry_button = QPushButton("Retry failed", self)
         self.retry_button.clicked.connect(self.retry_failed)
         for button in (self.add_button, self.start_button,
                        self.pause_all_button, self.retry_button):
@@ -214,7 +230,7 @@ class MainWindow(QMainWindow):
 
     def _build_filters(self, root):
         chips = QHBoxLayout()
-        chips.setSpacing(4)
+        chips.setSpacing(2)
         self.chip_buttons = {}
         for key, label in FILTERS:
             button = QPushButton(label, self)
